@@ -1,0 +1,15 @@
+[Unit]
+Description=LLM Orchestrator Server
+After=network.target
+
+[Service]
+Type=simple
+User=pi
+WorkingDirectory=/home/pi/LlmOrchestrator/backend
+Environment=PATH=/home/pi/LlmOrchestrator/.venv/bin:/usr/local/bin:/usr/bin
+ExecStart=/home/pi/LlmOrchestrator/.venv/bin/uvicorn app.main:app --host 0.0.0.0 --port 8080
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
