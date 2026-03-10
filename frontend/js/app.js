@@ -3,6 +3,7 @@
  */
 const App = {
     _currentView: 'chat', // 'chat' | 'settings'
+    _viewportHandler: null,
 
     /**
      * Initialize the application.
@@ -20,6 +21,8 @@ const App = {
 
         // Load conversation history
         await this.loadConversations();
+
+        this._setupViewportHeight();
 
         // Bind event listeners
         this._bindEvents();
@@ -46,25 +49,39 @@ const App = {
         input.addEventListener('input', () => {
             input.style.height = 'auto';
             input.style.height = Math.min(input.scrollHeight, 160) + 'px';
+            Chat.scrollToBottom();
+        });
+
+        input.addEventListener('focus', () => {
+            this._queueInputVisibilityUpdate();
         });
 
         // New chat button
         document.getElementById('btn-new-chat').addEventListener('click', () => {
             Chat.newConversation();
             this._clearActiveConversation();
+            this.closeSidebarOnMobile();
         });
 
         // Settings button
         document.getElementById('btn-settings').addEventListener('click', () => {
             this._toggleView();
+            this.closeSidebarOnMobile();
         });
 
         // Sidebar toggle (mobile)
         document.getElementById('btn-sidebar-toggle').addEventListener('click', () => {
             const sidebar = document.getElementById('sidebar');
             sidebar.classList.toggle('open');
-            sidebar.classList.toggle('collapsed');
         });
+
+        window.addEventListener('resize', () => this._syncViewportHeight());
+        window.addEventListener('orientationchange', () => this._queueInputVisibilityUpdate());
+
+        if (window.visualViewport) {
+            window.visualViewport.addEventListener('resize', this._viewportHandler);
+            window.visualViewport.addEventListener('scroll', this._viewportHandler);
+        }
     },
 
     /**
@@ -84,6 +101,7 @@ const App = {
         }
 
         Chat.send(question);
+        this.closeSidebarOnMobile();
     },
 
     /**
@@ -111,6 +129,7 @@ const App = {
             chatView.classList.remove('hidden');
             settingsView.classList.add('hidden');
             inputBar.classList.remove('hidden');
+            Chat.scrollToBottom();
         } else {
             chatView.classList.add('hidden');
             settingsView.classList.remove('hidden');
@@ -153,6 +172,7 @@ const App = {
                     }
                     this._setActiveConversation(conv.id);
                     Chat.loadConversation(conv.id);
+                    this.closeSidebarOnMobile();
                 });
 
                 list.appendChild(item);
@@ -178,6 +198,13 @@ const App = {
         });
     },
 
+    closeSidebarOnMobile() {
+        if (!window.matchMedia('(max-width: 768px)').matches) return;
+
+        const sidebar = document.getElementById('sidebar');
+        if (sidebar) sidebar.classList.remove('open');
+    },
+
     /**
      * Delete a conversation.
      * @param {string} id
@@ -198,6 +225,31 @@ const App = {
         const div = document.createElement('div');
         div.textContent = text;
         return div.innerHTML;
+    },
+
+    _setupViewportHeight() {
+        this._viewportHandler = () => {
+            this._syncViewportHeight();
+            this._queueInputVisibilityUpdate();
+        };
+        this._syncViewportHeight();
+    },
+
+    _syncViewportHeight() {
+        const viewportHeight = window.visualViewport
+            ? window.visualViewport.height
+            : window.innerHeight;
+        document.documentElement.style.setProperty('--app-height', `${viewportHeight}px`);
+    },
+
+    _queueInputVisibilityUpdate() {
+        window.setTimeout(() => {
+            const inputBar = document.getElementById('input-bar');
+            if (inputBar && typeof inputBar.scrollIntoView === 'function') {
+                inputBar.scrollIntoView({ block: 'end', inline: 'nearest' });
+            }
+            Chat.scrollToBottom('smooth');
+        }, 120);
     }
 };
 

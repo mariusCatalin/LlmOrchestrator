@@ -7,8 +7,16 @@ orchestrator model. Designed for Raspberry Pi 4B deployment.
 """
 
 import logging
+import sys
 from contextlib import asynccontextmanager
 from pathlib import Path
+
+# Configure logging early
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s | %(name)s | %(levelname)s | %(message)s",
+    handlers=[logging.StreamHandler(sys.stdout)],
+)
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware

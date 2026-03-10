@@ -1,178 +1,314 @@
 /**
- * Chat logic - simplified version without streaming issues.
+ * Chat logic with reliable non-streaming rendering and history hydration.
  */
 const Chat = {
     _currentConversationId: null,
-    _isStreaming: false,
+    _isLoading: false,
     _totalCost: 0,
 
     /**
      * Send a question via the chat API.
-     * @param {string} question - The user's question
+     * @param {string} question
      */
     async send(question) {
-        if (this._isStreaming || !question.trim()) return;
-        this._isStreaming = true;
+        if (this._isLoading || !question.trim()) return;
+
+        this._isLoading = true;
         this._totalCost = 0;
 
         const messagesContainer = document.getElementById('messages-container');
         const welcomeScreen = document.getElementById('welcome-screen');
+        const sendBtn = document.getElementById('btn-send');
 
-        // Hide welcome screen
         if (welcomeScreen) welcomeScreen.classList.add('hidden');
         messagesContainer.classList.remove('hidden');
 
-        // Add user message bubble
         this._appendUserMessage(question);
 
-        // Create the assistant message container
         const assistantBlock = this._createAssistantBlock();
         messagesContainer.appendChild(assistantBlock);
+        this._setStatus(assistantBlock, 'Querying models and synthesizing the final answer...');
         this._scrollToBottom();
 
-        // Disable send button
-        const sendBtn = document.getElementById('btn-send');
         if (sendBtn) sendBtn.disabled = true;
-
-        // Update status
-        const statusEl = assistantBlock.querySelector('.status-indicator');
-        if (statusEl) {
-            statusEl.innerHTML = '<div class="spinner"></div><span>Querying models...</span>';
-        }
 
         try {
             const response = await fetch('/api/chat', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({
-                    question: question,
+                    question,
                     conversation_id: this._currentConversationId,
                     orchestrator_model: Providers.getSelectedOrchestrator(),
                     enabled_providers: Providers.getEnabledForQuery(),
+                    stream: false,
                 }),
             });
 
             if (!response.ok) {
-                throw new Error(`HTTP error! status: ${response.status}`);
+                throw new Error(await this._readErrorMessage(response));
             }
 
-            const text = await response.text();
-            
-            // Parse SSE events from the response
-            const events = this._parseSSE(text);
-            
-            // Process events
-            let synthesisContent = '';
-            let hasError = false;
-            
-            for (const event of events) {
-                if (event.type === 'individual') {
-                    this._handleIndividualResponse(event.data, assistantBlock);
-                } else if (event.type === 'synthesis') {
-                    if (event.data.token) {
-                        synthesisContent += event.data.token;
-                    }
-                } else if (event.type === 'done') {
-                    if (event.data.conversation_id) {
-                        this._currentConversationId = event.data.conversation_id;
-                    }
-                    if (event.data.total_cost_usd) {
-                        this._totalCost = event.data.total_cost_usd;
-                    }
-                } else if (event.type === 'error') {
-                    hasError = true;
-                    this._showError(assistantBlock, event.data.error || 'Unknown error');
-                }
-            }
+            const payload = await this._readChatPayload(response);
+            this._currentConversationId = payload.conversation_id || this._currentConversationId;
+            this._totalCost = payload.total_cost_usd || 0;
 
-            // Show synthesis
-            if (!hasError && synthesisContent) {
-                const synthesisContainer = assistantBlock.querySelector('.synthesis-container');
-                if (synthesisContainer) {
-                    synthesisContainer.classList.remove('hidden');
-                    const content = assistantBlock.querySelector('.synthesis-content');
-                    if (content) {
-                        content.textContent = synthesisContent;
-                    }
-                }
-                
-                // Update cost
-                const costEl = assistantBlock.querySelector('.message-cost');
-                if (costEl) {
-                    costEl.textContent = `💰 Total: ${Cost.format(this._totalCost)}`;
-                }
-            }
+            this._renderAssistantResult(assistantBlock, payload);
+            Cost.updateBadge(this._totalCost);
 
-            // Remove status
-            if (statusEl) statusEl.remove();
-
-            // Refresh conversations
             if (typeof App !== 'undefined') {
-                App.loadConversations();
+                await App.loadConversations();
+                if (typeof App.closeSidebarOnMobile === 'function') {
+                    App.closeSidebarOnMobile();
+                }
             }
-
-        } catch (e) {
-            console.error('Chat error:', e);
-            this._showError(assistantBlock, e.message);
-            if (statusEl) {
-                statusEl.innerHTML = `<span style="color: var(--error);">⚠️ Error: ${this._escapeHtml(e.message)}</span>`;
-            }
+        } catch (error) {
+            console.error('Chat error:', error);
+            this._showError(assistantBlock, error.message || 'Request failed');
         } finally {
-            this._isStreaming = false;
+            this._isLoading = false;
             if (sendBtn) sendBtn.disabled = false;
+            this._scrollToBottom();
         }
     },
 
     /**
-     * Parse SSE response into events.
+     * Load a conversation from history.
+     * @param {string} conversationId
      */
+    async loadConversation(conversationId) {
+        this._currentConversationId = conversationId;
+
+        const container = document.getElementById('messages-container');
+        const welcomeScreen = document.getElementById('welcome-screen');
+        container.innerHTML = '';
+        if (welcomeScreen) welcomeScreen.classList.add('hidden');
+        container.classList.remove('hidden');
+
+        try {
+            const resp = await fetch(`/api/history/${conversationId}`);
+            if (!resp.ok) {
+                throw new Error(await this._readErrorMessage(resp));
+            }
+
+            const data = await resp.json();
+            const messages = data.messages || [];
+
+            if (!messages.length) {
+                if (welcomeScreen) welcomeScreen.classList.remove('hidden');
+                return;
+            }
+
+            for (const msg of messages) {
+                if (msg.role === 'user') {
+                    this._appendUserMessage(msg.content || '');
+                    continue;
+                }
+
+                if (msg.role === 'assistant') {
+                    const block = this._createAssistantBlock();
+                    container.appendChild(block);
+
+                    this._renderAssistantResult(block, {
+                        individual_responses: msg.individual_responses || [],
+                        synthesis: {
+                            content: (msg.content || '').trim() || this._buildFallbackSynthesis(msg.individual_responses || []),
+                            used_fallback: !(msg.content || '').trim(),
+                            error: null,
+                        },
+                        total_cost_usd: this._sumResponseCosts(msg.individual_responses || []),
+                    });
+                }
+            }
+
+            this._scrollToBottom();
+        } catch (error) {
+            console.error('Failed to load conversation:', error);
+            if (!container.children.length) {
+                this._showHistoryLoadError(container, error.message || 'Failed to load conversation');
+            }
+        }
+    },
+
+    /**
+     * Start a new conversation.
+     */
+    newConversation() {
+        this._currentConversationId = null;
+        this._totalCost = 0;
+
+        const container = document.getElementById('messages-container');
+        const welcomeScreen = document.getElementById('welcome-screen');
+
+        container.innerHTML = '';
+        container.classList.add('hidden');
+        if (welcomeScreen) welcomeScreen.classList.remove('hidden');
+
+        Cost.reset();
+        this._focusInput();
+    },
+
+    scrollToBottom(behavior = 'auto') {
+        this._scrollToBottom(behavior);
+    },
+
+    async _readChatPayload(response) {
+        const contentType = response.headers.get('content-type') || '';
+
+        if (contentType.includes('application/json')) {
+            const payload = await response.json();
+            return this._normalizePayload(payload);
+        }
+
+        // Backward-compatible path for older SSE responses.
+        const text = await response.text();
+        return this._normalizePayload(this._payloadFromSSE(text));
+    },
+
+    async _readErrorMessage(response) {
+        const contentType = response.headers.get('content-type') || '';
+        try {
+            if (contentType.includes('application/json')) {
+                const payload = await response.json();
+                return payload.detail || payload.error || `HTTP ${response.status}`;
+            }
+
+            const text = await response.text();
+            return text || `HTTP ${response.status}`;
+        } catch (error) {
+            return `HTTP ${response.status}`;
+        }
+    },
+
+    _normalizePayload(payload) {
+        const normalized = payload || {};
+        normalized.individual_responses = normalized.individual_responses || [];
+        normalized.synthesis = normalized.synthesis || {};
+        normalized.synthesis.content = normalized.synthesis.content || '';
+        normalized.synthesis.error = normalized.synthesis.error || null;
+        normalized.synthesis.used_fallback = Boolean(normalized.synthesis.used_fallback);
+        normalized.total_cost_usd = normalized.total_cost_usd || this._sumResponseCosts(normalized.individual_responses);
+        return normalized;
+    },
+
+    _payloadFromSSE(text) {
+        const events = this._parseSSE(text);
+        const payload = {
+            individual_responses: [],
+            synthesis: {
+                content: '',
+                error: null,
+                used_fallback: false,
+            },
+            total_cost_usd: 0,
+            conversation_id: null,
+        };
+
+        for (const event of events) {
+            if (event.type === 'individual' && event.data) {
+                payload.individual_responses.push(event.data);
+                payload.total_cost_usd += Number(event.data.cost_usd || 0);
+            } else if (event.type === 'synthesis') {
+                const token = typeof event.data === 'object' && event.data !== null
+                    ? event.data.token
+                    : event.data;
+                if (token) {
+                    payload.synthesis.content += token;
+                }
+                if (event.data && typeof event.data === 'object' && event.data.used_fallback) {
+                    payload.synthesis.used_fallback = true;
+                }
+            } else if (event.type === 'done' && event.data) {
+                payload.conversation_id = event.data.conversation_id || payload.conversation_id;
+                payload.total_cost_usd = event.data.total_cost_usd || payload.total_cost_usd;
+            } else if (event.type === 'error' && event.data) {
+                payload.synthesis.error = event.data.error || 'Unknown error';
+            }
+        }
+
+        return payload;
+    },
+
     _parseSSE(text) {
         const events = [];
         const lines = text.split('\n');
         let currentEvent = null;
-        
+
         for (const line of lines) {
             if (line.startsWith('event:')) {
-                if (currentEvent) {
-                    events.push(currentEvent);
-                }
+                if (currentEvent) events.push(currentEvent);
                 currentEvent = { type: line.slice(6).trim(), data: null };
-            } else if (line.startsWith('data:')) {
-                if (currentEvent) {
-                    try {
-                        currentEvent.data = JSON.parse(line.slice(5).trim());
-                    } catch (e) {
-                        currentEvent.data = line.slice(5).trim();
-                    }
+                continue;
+            }
+
+            if (line.startsWith('data:') && currentEvent) {
+                const raw = line.slice(5).trim();
+                try {
+                    currentEvent.data = JSON.parse(raw);
+                } catch (error) {
+                    currentEvent.data = raw;
                 }
-            } else if (line === '' && currentEvent) {
+                continue;
+            }
+
+            if (!line.trim() && currentEvent) {
                 events.push(currentEvent);
                 currentEvent = null;
             }
         }
-        
-        if (currentEvent) {
-            events.push(currentEvent);
-        }
-        
+
+        if (currentEvent) events.push(currentEvent);
         return events;
     },
 
-    _handleIndividualResponse(data, block) {
-        if (!data) return;
-        
+    _renderAssistantResult(block, payload) {
+        const responses = payload.individual_responses || [];
+        const synthesis = payload.synthesis || {};
+        const synthesisText = (synthesis.content || '').trim() || this._buildFallbackSynthesis(responses);
+
+        this._clearStatus(block);
+        this._renderIndividualResponses(block, responses);
+
+        if (synthesisText) {
+            this._setSynthesis(block, synthesisText, {
+                note: synthesis.used_fallback
+                    ? 'Fallback content is shown because the orchestrator response was unavailable.'
+                    : '',
+            });
+        } else if (synthesis.error) {
+            this._showError(block, synthesis.error);
+        } else {
+            this._showError(block, 'No synthesized answer was returned.');
+        }
+
+        const costEl = block.querySelector('.message-cost');
+        if (costEl) {
+            costEl.textContent = `Total: ${Cost.format(payload.total_cost_usd || this._sumResponseCosts(responses))}`;
+        }
+
+        this._scrollToBottom();
+    },
+
+    _renderIndividualResponses(block, responses) {
         const responsesContainer = block.querySelector('.individual-responses');
         if (!responsesContainer) return;
 
+        responsesContainer.innerHTML = '';
+        for (const response of responses) {
+            responsesContainer.appendChild(this._createIndividualResponseElement(response));
+        }
+    },
+
+    _createIndividualResponseElement(data) {
         const latency = data.latency_ms ? `${Math.round(data.latency_ms)}ms` : '';
         const tokens = data.tokens_out ? `${data.tokens_out} tok` : '';
         const cost = data.cost_usd ? Cost.format(data.cost_usd) : '';
+        const responseEl = document.createElement('div');
 
-        const respEl = document.createElement('div');
-        respEl.className = 'individual-response';
-        respEl.innerHTML = `
-            <div class="individual-response-header">
-                <span class="provider-name">${data.error ? '⚠️' : '✓'} ${data.provider} <small style="color:var(--text-muted)">(${data.model})</small></span>
+        responseEl.className = 'individual-response';
+        responseEl.innerHTML = `
+            <div class="individual-response-header" role="button" tabindex="0" aria-expanded="false">
+                <span class="provider-name">${data.error ? '⚠️' : '✓'} ${this._escapeHtml(data.provider || 'unknown')} <small style="color:var(--text-muted)">(${this._escapeHtml(data.model || 'unknown')})</small></span>
                 <span class="response-meta">
                     ${latency ? `<span>${latency}</span>` : ''}
                     ${tokens ? `<span>${tokens}</span>` : ''}
@@ -181,29 +317,74 @@ const Chat = {
                 </span>
             </div>
             <div class="individual-response-body">
-                <div class="individual-response-content">${data.error ? `Error: ${data.error}` : this._escapeHtml(data.content || '')}</div>
+                <div class="individual-response-content">${data.error ? `Error: ${this._escapeHtml(data.error)}` : this._escapeHtml(data.content || '')}</div>
             </div>
         `;
 
-        const header = respEl.querySelector('.individual-response-header');
-        header.addEventListener('click', () => {
-            respEl.classList.toggle('expanded');
+        const header = responseEl.querySelector('.individual-response-header');
+        const toggle = () => {
+            const expanded = responseEl.classList.toggle('expanded');
+            header.setAttribute('aria-expanded', String(expanded));
+        };
+
+        header.addEventListener('click', toggle);
+        header.addEventListener('keydown', (event) => {
+            if (event.key === 'Enter' || event.key === ' ') {
+                event.preventDefault();
+                toggle();
+            }
         });
 
-        responsesContainer.appendChild(respEl);
-        this._totalCost += data.cost_usd || 0;
-        this._scrollToBottom();
+        return responseEl;
+    },
+
+    _setStatus(block, message) {
+        const statusEl = block.querySelector('.status-indicator');
+        if (!statusEl) return;
+
+        statusEl.innerHTML = `
+            <div class="spinner"></div>
+            <span>${this._escapeHtml(message)}</span>
+        `;
+    },
+
+    _clearStatus(block) {
+        const statusEl = block.querySelector('.status-indicator');
+        if (statusEl) statusEl.remove();
+    },
+
+    _setSynthesis(block, text, options = {}) {
+        const synthesisContainer = block.querySelector('.synthesis-container');
+        const content = block.querySelector('.synthesis-content');
+        const note = block.querySelector('.synthesis-note');
+
+        if (!synthesisContainer || !content || !note) return;
+
+        synthesisContainer.classList.remove('hidden');
+        content.textContent = text;
+
+        if (options.note) {
+            note.textContent = options.note;
+            note.classList.remove('hidden');
+        } else {
+            note.textContent = '';
+            note.classList.add('hidden');
+        }
     },
 
     _showError(block, message) {
-        const content = block.querySelector('.synthesis-content');
-        if (content) {
-            content.innerHTML = `<span style="color: var(--error);">⚠️ Error: ${this._escapeHtml(message)}</span>`;
-        }
+        this._clearStatus(block);
+        this._setSynthesis(block, `Error: ${message}`);
         const synthesisContainer = block.querySelector('.synthesis-container');
         if (synthesisContainer) {
-            synthesisContainer.classList.remove('hidden');
+            synthesisContainer.classList.add('is-error');
         }
+    },
+
+    _showHistoryLoadError(container, message) {
+        const block = this._createAssistantBlock();
+        container.appendChild(block);
+        this._showError(block, message);
     },
 
     _appendUserMessage(text) {
@@ -229,17 +410,56 @@ const Chat = {
                     <span>Synthesized Answer</span>
                 </div>
                 <div class="synthesis-content"></div>
+                <div class="synthesis-note hidden"></div>
             </div>
             <div class="message-cost"></div>
         `;
         return block;
     },
 
-    _scrollToBottom() {
-        const chatView = document.getElementById('chat-view');
-        if (chatView) {
-            chatView.scrollTop = chatView.scrollHeight;
+    _buildFallbackSynthesis(responses) {
+        const successfulResponse = (responses || []).find((resp) => {
+            return !resp.error && resp.content && resp.content.trim();
+        });
+
+        if (successfulResponse) {
+            return successfulResponse.content.trim();
         }
+
+        if ((responses || []).length) {
+            return 'No provider returned a usable synthesized answer for this turn.';
+        }
+
+        return '';
+    },
+
+    _sumResponseCosts(responses) {
+        return (responses || []).reduce((total, response) => {
+            return total + Number(response.cost_usd || 0);
+        }, 0);
+    },
+
+    _scrollToBottom(behavior = 'auto') {
+        const chatView = document.getElementById('chat-view');
+        const container = document.getElementById('messages-container');
+
+        if (!chatView || !container) return;
+
+        const scroll = () => {
+            const lastMessage = container.lastElementChild;
+            if (lastMessage && typeof lastMessage.scrollIntoView === 'function') {
+                lastMessage.scrollIntoView({ block: 'end', behavior });
+            } else {
+                chatView.scrollTop = chatView.scrollHeight;
+            }
+        };
+
+        requestAnimationFrame(() => requestAnimationFrame(scroll));
+    },
+
+    _focusInput() {
+        const input = document.getElementById('message-input');
+        if (input) input.focus();
     },
 
     _escapeHtml(text) {
@@ -247,73 +467,4 @@ const Chat = {
         div.textContent = text;
         return div.innerHTML;
     },
-
-    /**
-     * Load a conversation from history.
-     * @param {string} conversationId
-     */
-    async loadConversation(conversationId) {
-        this._currentConversationId = conversationId;
-        const container = document.getElementById('messages-container');
-        const welcomeScreen = document.getElementById('welcome-screen');
-        container.innerHTML = '';
-        if (welcomeScreen) welcomeScreen.classList.add('hidden');
-        container.classList.remove('hidden');
-
-        try {
-            const resp = await fetch(`/api/history/${conversationId}`);
-            const data = await resp.json();
-
-            for (const msg of data.messages || []) {
-                if (msg.role === 'user') {
-                    this._appendUserMessage(msg.content);
-                } else if (msg.role === 'assistant') {
-                    const block = this._createAssistantBlock();
-                    const status = block.querySelector('.status-indicator');
-                    if (status) status.remove();
-
-                    const responsesContainer = block.querySelector('.individual-responses');
-                    for (const resp of msg.individual_responses || []) {
-                        const respEl = document.createElement('div');
-                        respEl.className = 'individual-response';
-                        respEl.innerHTML = `
-                            <div class="individual-response-header">
-                                <span class="provider-name">✓ ${resp.provider} <small style="color:var(--text-muted)">(${resp.model})</small></span>
-                                <span class="response-meta">
-                                    <span>${Math.round(resp.latency_ms)}ms</span>
-                                    <span>${resp.tokens_out} tok</span>
-                                    <span>${Cost.format(resp.cost_usd)}</span>
-                                </span>
-                            </div>
-                            <div class="individual-response-body">
-                                <div class="individual-response-content">${this._escapeHtml(resp.content)}</div>
-                            </div>
-                        `;
-                        responsesContainer.appendChild(respEl);
-                    }
-
-                    const synthesisContainer = block.querySelector('.synthesis-container');
-                    synthesisContainer.classList.remove('hidden');
-                    const content = block.querySelector('.synthesis-content');
-                    content.textContent = msg.content;
-
-                    container.appendChild(block);
-                }
-            }
-        } catch (e) {
-            console.error('Failed to load conversation:', e);
-        }
-    },
-
-    /**
-     * Start a new conversation.
-     */
-    newConversation() {
-        this._currentConversationId = null;
-        const container = document.getElementById('messages-container');
-        const welcomeScreen = document.getElementById('welcome-screen');
-        container.innerHTML = '';
-        if (welcomeScreen) welcomeScreen.classList.remove('hidden');
-        Cost.reset();
-    }
 };

@@ -63,7 +63,15 @@ class GeminiProvider(LLMProvider):
         return f"System instruction:\n{system_prompt}\n\nUser request:\n{prompt}"
 
     async def _run_cli(self, prompt: str, system_prompt: str | None = None) -> str:
-        full_prompt = self._compose_prompt(prompt, system_prompt)
+        # Force neutral context - prevent project-specific interpretations
+        neutral_system = (
+            "You are a helpful AI assistant. Answer questions directly based on your knowledge. "
+            "Do not assume the user is asking about software development, code repositories, "
+            "or technical projects unless explicitly mentioned in the question."
+        )
+        if system_prompt:
+            neutral_system = f"{neutral_system}\n\n{system_prompt}"
+        full_prompt = self._compose_prompt(prompt, neutral_system)
         proc = await asyncio.create_subprocess_exec(
             "gemini",
             "-p",
@@ -72,6 +80,7 @@ class GeminiProvider(LLMProvider):
             "text",
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
+            cwd="/tmp",
         )
         stdout, stderr = await proc.communicate()
         if proc.returncode != 0:

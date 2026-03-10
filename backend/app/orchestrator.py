@@ -10,12 +10,15 @@ This is the core logic that:
 
 import asyncio
 import json
+import logging
 import uuid
 from typing import Any, AsyncIterator
 
 from .config import get_orchestrator_config
 from .cost import count_tokens_approx, get_model_pricing
 from .providers.base import LLMProvider, LLMResponse
+
+logger = logging.getLogger(__name__)
 
 
 class Orchestrator:
@@ -58,7 +61,11 @@ class Orchestrator:
         else:
             providers = self.enabled_providers
 
+        provider_list = list(providers.keys())
+        logger.info(f"[ORCHESTRATOR] Fan-out to {len(provider_list)} providers: {provider_list}")
+
         if not providers:
+            logger.warning("[ORCHESTRATOR] No providers available for fan-out")
             return []
 
         tasks = [
@@ -107,8 +114,13 @@ class Orchestrator:
 
         parts.append(
             "\n## Your Task\n\n"
-            "Synthesize the above responses into the best possible answer "
-            "to the original question."
+            "Provide a comprehensive response that includes:\n\n"
+            "1. **Synthesized Answer**: Combine the insights from all responses "
+            "into the best possible answer to the original question.\n\n"
+            "2. **Model Analysis** (brief):\n"
+            "   - **Best response**: Which model performed best and why (accuracy, completeness, clarity)\n"
+            "   - **Weakest response**: Which model performed worst and why (missing points, errors, vagueness)\n\n"
+            "Keep the analysis concise (2-3 sentences per model)."
         )
 
         return "\n".join(parts)
@@ -147,6 +159,47 @@ class Orchestrator:
 
         async for token in orchestrator.stream(synthesis_prompt, system_prompt):
             yield token
+
+    async def synthesize(
+        self,
+        question: str,
+        responses: list[LLMResponse],
+        orchestrator_name: str | None = None,
+    ) -> LLMResponse:
+        """Return a complete synthesized response from the orchestrator model."""
+        config = get_orchestrator_config()
+
+        if orchestrator_name is None:
+            orchestrator_name = config.get("default_model", "gemini-2.5-pro")
+
+        logger.info(f"[ORCHESTRATOR] Synthesizing with model: {orchestrator_name}")
+
+        orchestrator = self.get_provider(orchestrator_name)
+        if orchestrator is None:
+            logger.error(
+                f"[ORCHESTRATOR] Orchestrator '{orchestrator_name}' not found. "
+                f"Available: {list(self._providers.keys())}"
+            )
+            raise ValueError(
+                f"Orchestrator model '{orchestrator_name}' not found. "
+                f"Available: {list(self._providers.keys())}"
+            )
+
+        system_prompt = config.get("system_prompt", "")
+        synthesis_prompt = self.build_synthesis_prompt(question, responses)
+        response = await orchestrator.send(synthesis_prompt, system_prompt)
+
+        if response.error:
+            logger.error(f"[ORCHESTRATOR] Synthesis error: {response.error}")
+        else:
+            logger.info(
+                f"[ORCHESTRATOR] Synthesis complete: "
+                f"tokens={response.input_tokens}/{response.output_tokens}, "
+                f"cost=${response.cost_usd:.6f}, "
+                f"latency={response.latency_ms:.0f}ms"
+            )
+
+        return response
 
     def estimate_total_cost(
         self,
