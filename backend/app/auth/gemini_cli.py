@@ -1,13 +1,11 @@
 """
 Auth provider that reads credentials from Gemini CLI's stored auth.
 
-Gemini CLI stores settings in ~/.gemini/settings.json and may cache
-Google OAuth2 credentials locally. It also supports API keys via
-~/.gemini/.env files.
+Gemini CLI stores settings in ~/.gemini and may cache OAuth credentials locally.
+It also supports API keys via ~/.gemini/.env files.
 """
 
 import json
-import os
 from pathlib import Path
 from typing import Any
 
@@ -31,15 +29,15 @@ class GeminiCLIAuthProvider(AuthProvider):
         if api_key:
             return {"api_key": api_key}
 
-        # Strategy 2: Check for API key in settings.json
+        # Strategy 2: Check settings.json for an API key
         api_key = self._try_settings_json()
         if api_key:
             return {"api_key": api_key}
 
-        # Strategy 3: Try to use Google Application Default Credentials
-        token = await self._try_oauth_credentials()
-        if token:
-            return {"token": token}
+        # Strategy 3: Try Gemini CLI OAuth credentials
+        oauth_creds = self._try_oauth_credentials()
+        if oauth_creds:
+            return oauth_creds
 
         raise ValueError(
             f"Could not find Gemini credentials in {self._gemini_dir}. "
@@ -82,41 +80,41 @@ class GeminiCLIAuthProvider(AuthProvider):
         except (json.JSONDecodeError, KeyError):
             return None
 
-    async def _try_oauth_credentials(self) -> str | None:
-        """Try to load Google OAuth2 credentials (Application Default Credentials)."""
-        try:
-            from google.auth.transport.requests import Request
-            from google.oauth2 import credentials as oauth2_creds
+    def _try_oauth_credentials(self) -> dict[str, Any] | None:
+        """Try to load Gemini CLI OAuth credentials.
 
-            # Look for cached credentials files
-            cred_paths = [
-                self._gemini_dir / "credentials.json",
-                self._gemini_dir / "application_default_credentials.json",
-                Path.home() / ".config" / "gcloud" / "application_default_credentials.json",
-            ]
+        Gemini CLI commonly stores these in ~/.gemini/oauth_creds.json.
+        """
+        oauth_paths = [
+            self._gemini_dir / "oauth_creds.json",
+            self._gemini_dir / "credentials.json",
+            self._gemini_dir / "application_default_credentials.json",
+            Path.home() / ".config" / "gcloud" / "application_default_credentials.json",
+        ]
 
-            for cred_path in cred_paths:
-                if cred_path.exists():
-                    with open(cred_path, "r", encoding="utf-8") as f:
-                        cred_data = json.load(f)
+        for cred_path in oauth_paths:
+            if not cred_path.exists():
+                continue
 
-                    # If it's a refresh token type credential
-                    if "refresh_token" in cred_data:
-                        creds = oauth2_creds.Credentials(
-                            token=None,
-                            refresh_token=cred_data["refresh_token"],
-                            token_uri=cred_data.get(
-                                "token_uri", "https://oauth2.googleapis.com/token"
-                            ),
-                            client_id=cred_data.get("client_id"),
-                            client_secret=cred_data.get("client_secret"),
-                        )
-                        creds.refresh(Request())
-                        return creds.token
+            try:
+                with open(cred_path, "r", encoding="utf-8") as f:
+                    cred_data = json.load(f)
+            except json.JSONDecodeError:
+                continue
 
-            return None
-        except Exception:
-            return None
+            access_token = cred_data.get("access_token") or cred_data.get("token")
+            refresh_token = cred_data.get("refresh_token")
+
+            if access_token:
+                return {
+                    "token": access_token,
+                    "refresh_token": refresh_token,
+                    "client_id": cred_data.get("client_id"),
+                    "client_secret": cred_data.get("client_secret"),
+                    "token_uri": cred_data.get("token_uri", "https://oauth2.googleapis.com/token"),
+                }
+
+        return None
 
     async def validate(self) -> bool:
         try:

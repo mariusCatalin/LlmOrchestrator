@@ -20,6 +20,11 @@ def get_config_dir() -> Path:
     return Path(__file__).resolve().parent.parent
 
 
+def get_default_config_path() -> Path:
+    """Return the default config.yaml path."""
+    return get_config_dir() / "config.yaml"
+
+
 def load_config(config_path: str | Path | None = None) -> dict[str, Any]:
     """Load and return the merged configuration.
 
@@ -30,7 +35,7 @@ def load_config(config_path: str | Path | None = None) -> dict[str, Any]:
         return _config
 
     if config_path is None:
-        config_path = get_config_dir() / "config.yaml"
+        config_path = get_default_config_path()
 
     config_path = Path(config_path)
 
@@ -41,10 +46,10 @@ def load_config(config_path: str | Path | None = None) -> dict[str, Any]:
 
     # Load YAML config
     with open(config_path, "r", encoding="utf-8") as f:
-        config = yaml.safe_load(f)
+        config = yaml.safe_load(f) or {}
 
     # Resolve env_var references in providers
-    for name, provider_cfg in config.get("providers", {}).items():
+    for _, provider_cfg in config.get("providers", {}).items():
         env_var = provider_cfg.get("env_var")
         if env_var:
             provider_cfg["_resolved_api_key"] = os.getenv(env_var, "")
@@ -78,3 +83,25 @@ def reload_config(config_path: str | Path | None = None) -> dict[str, Any]:
     global _config
     _config = None
     return load_config(config_path)
+
+
+def save_provider_enabled(name: str, enabled: bool, config_path: str | Path | None = None) -> dict[str, Any]:
+    """Persist a provider's enabled flag to config.yaml and reload config."""
+    if config_path is None:
+        config_path = get_default_config_path()
+
+    config_path = Path(config_path)
+
+    with open(config_path, "r", encoding="utf-8") as f:
+        config = yaml.safe_load(f) or {}
+
+    providers = config.setdefault("providers", {})
+    if name not in providers:
+        raise KeyError(name)
+
+    providers[name]["enabled"] = bool(enabled)
+
+    with open(config_path, "w", encoding="utf-8") as f:
+        yaml.safe_dump(config, f, sort_keys=False, allow_unicode=True)
+
+    return reload_config(config_path)

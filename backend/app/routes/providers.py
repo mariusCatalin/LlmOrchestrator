@@ -2,12 +2,9 @@
 Provider management routes.
 """
 
-import json
-from typing import Any
+from fastapi import APIRouter, HTTPException, Request
 
-from fastapi import APIRouter, Request
-
-from ..config import get_provider_configs, load_config, reload_config
+from ..config import load_config, save_provider_enabled
 from ..routes.chat import get_orchestrator
 
 router = APIRouter(prefix="/api", tags=["providers"])
@@ -19,7 +16,7 @@ async def list_providers():
     orch = get_orchestrator()
     providers = []
 
-    for name, provider in orch.available_providers.items():
+    for _, provider in orch.available_providers.items():
         info = provider.to_dict()
         try:
             info["auth_valid"] = await provider.validate()
@@ -32,16 +29,22 @@ async def list_providers():
 
 @router.patch("/providers/{name}")
 async def update_provider(name: str, request: Request):
-    """Toggle a provider on/off."""
+    """Toggle a provider on/off and persist it to config.yaml."""
     body = await request.json()
     orch = get_orchestrator()
 
     provider = orch.get_provider(name)
     if provider is None:
-        return {"error": f"Provider '{name}' not found"}, 404
+        raise HTTPException(status_code=404, detail=f"Provider '{name}' not found")
 
     if "enabled" in body:
-        provider.enabled = body["enabled"]
+        enabled = bool(body["enabled"])
+        try:
+            save_provider_enabled(name, enabled)
+        except KeyError:
+            raise HTTPException(status_code=404, detail=f"Provider '{name}' not found")
+
+        provider.enabled = enabled
 
     return provider.to_dict()
 

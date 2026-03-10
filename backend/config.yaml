@@ -3,7 +3,7 @@ server:
   port: 8080
 
 orchestrator:
-  default_model: "gemini-2.5-pro"
+  default_model: "gemini-3.1-pro-preview"
   system_prompt: |
     You are an AI meta-analyst. You receive answers from multiple AI models
     to the same question. Your job is to synthesize the best possible answer
@@ -18,45 +18,94 @@ orchestrator:
     - Structure your answer clearly with headings or bullet points when appropriate.
 
 providers:
-  gpt-4o:
-    type: codex_cli
-    provider: openai
-    model: gpt-4o
-    enabled: true
-    auth_path: null
-
-  gemini-2.5-pro:
+  # Gemini models via CLI auth
+  gemini-3.1-pro-preview:
     type: gemini_cli
     provider: gemini
-    model: gemini-2.5-pro
+    model: gemini-3.1-pro-preview
     enabled: true
     auth_path: null
 
-  claude-sonnet:
-    type: api_key
-    provider: anthropic
-    model: claude-sonnet-4-20250514
+  gemini-3-flash-preview:
+    type: gemini_cli
+    provider: gemini
+    model: gemini-3-flash-preview
     enabled: true
-    env_var: ANTHROPIC_API_KEY
+    auth_path: null
 
-  mistral-large:
+  # OpenAI/Codex models via Codex CLI auth
+  gpt-5.4:
+    type: codex_cli
+    provider: openai
+    model: gpt-5.4
+    enabled: true
+    auth_path: null
+
+  gpt-5.3-codex:
+    type: codex_cli
+    provider: openai
+    model: gpt-5.3-codex
+    enabled: true
+    auth_path: null
+
+  gpt-5.2:
+    type: codex_cli
+    provider: openai
+    model: gpt-5.2
+    enabled: true
+    auth_path: null
+
+  # Alibaba Cloud Model Studio via API key
+  qwen3.5-plus:
     type: api_key
-    provider: mistral
-    model: mistral-large-latest
-    enabled: false
-    env_var: MISTRAL_API_KEY
+    provider: alibaba
+    model: qwen3.5-plus
+    enabled: true
+    env_var: ALIBABA_API_KEY
+
+  glm-5:
+    type: api_key
+    provider: alibaba
+    model: glm-5
+    enabled: true
+    env_var: ALIBABA_API_KEY
+
+  kimi-k2.5:
+    type: api_key
+    provider: alibaba
+    model: kimi-k2.5
+    enabled: true
+    env_var: ALIBABA_API_KEY
 
 cost:
   pricing:
-    gpt-4o:
-      input: 2.50
-      output: 10.00
-    gemini-2.5-pro:
+    # Gemini pricing (per 1M tokens)
+    gemini-3.1-pro-preview:
       input: 1.25
       output: 10.00
-    claude-sonnet:
-      input: 3.00
-      output: 15.00
-    mistral-large:
-      input: 2.00
-      output: 6.00
+    gemini-3-flash-preview:
+      input: 0.15
+      output: 0.60
+
+    # OpenAI/Codex pricing (estimative - per 1M tokens)
+    gpt-5.4:
+      input: 2.50
+      output: 10.00
+    gpt-5.3-codex:
+      input: 2.50
+      output: 10.00
+    gpt-5.2:
+      input: 2.50
+      output: 10.00
+
+    # Alibaba Cloud pricing (estimative - per 1M tokens)
+    # Note: Actual pricing may vary based on token tiers
+    qwen3.5-plus:
+      input: 0.50
+      output: 2.00
+    glm-5:
+      input: 1.00
+      output: 4.00
+    kimi-k2.5:
+      input: 1.00
+      output: 4.00

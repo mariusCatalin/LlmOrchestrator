@@ -4,7 +4,6 @@ SQLite database for conversation history.
 
 import aiosqlite
 from pathlib import Path
-from typing import Any
 
 DATABASE_PATH = Path(__file__).resolve().parent.parent / "data" / "orchestrator.db"
 
@@ -95,6 +94,19 @@ async def save_message(
         await db.execute(
             "UPDATE conversations SET updated_at = CURRENT_TIMESTAMP WHERE id = ?",
             (conversation_id,),
+        )
+        await db.commit()
+    finally:
+        await db.close()
+
+
+async def update_message_content(msg_id: str, content: str) -> None:
+    """Update a saved message's content."""
+    db = await get_db()
+    try:
+        await db.execute(
+            "UPDATE messages SET content = ? WHERE id = ?",
+            (content, msg_id),
         )
         await db.commit()
     finally:

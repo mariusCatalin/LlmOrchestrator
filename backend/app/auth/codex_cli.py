@@ -2,7 +2,7 @@
 Auth provider that reads credentials from Codex CLI's stored auth.
 
 Codex CLI stores its auth in ~/.codex/auth.json (or $CODEX_HOME/auth.json).
-The file typically contains an API key or OAuth token.
+Supports both API key and OAuth token authentication.
 """
 
 import json
@@ -37,17 +37,37 @@ class CodexCLIAuthProvider(AuthProvider):
         with open(self._auth_path, "r", encoding="utf-8") as f:
             data = json.load(f)
 
-        # Codex CLI stores the token under various possible keys
+        # Strategy 1: Direct API key at root level
         api_key = (
             data.get("api_key")
             or data.get("token")
             or data.get("access_token")
-            or data.get("OPENAI_API_KEY")
         )
+        
+        # Strategy 2: OPENAI_API_KEY at root level
+        if not api_key:
+            openai_key = data.get("OPENAI_API_KEY")
+            if openai_key:
+                api_key = openai_key
+
+        # Strategy 3: OAuth tokens from 'tokens' field (new Codex CLI format)
+        if not api_key and "tokens" in data:
+            tokens = data["tokens"]
+            if isinstance(tokens, dict):
+                # Try to get access_token from OAuth tokens
+                oauth_access_token = tokens.get("access_token")
+                if oauth_access_token:
+                    return {
+                        "api_key": None,
+                        "oauth_token": oauth_access_token,
+                        "refresh_token": tokens.get("refresh_token"),
+                        "id_token": tokens.get("id_token"),
+                        "account_id": tokens.get("account_id"),
+                    }
 
         if not api_key:
             raise ValueError(
-                f"Could not extract API key from {self._auth_path}. "
+                f"Could not extract API key or OAuth token from {self._auth_path}. "
                 f"Found keys: {list(data.keys())}"
             )
 
@@ -56,6 +76,6 @@ class CodexCLIAuthProvider(AuthProvider):
     async def validate(self) -> bool:
         try:
             creds = await self.get_credentials()
-            return bool(creds.get("api_key"))
+            return bool(creds.get("api_key") or creds.get("oauth_token"))
         except (FileNotFoundError, ValueError, json.JSONDecodeError):
             return False

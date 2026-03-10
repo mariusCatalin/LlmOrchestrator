@@ -4,7 +4,6 @@ Chat API route — SSE streaming endpoint.
 
 import json
 import uuid
-from typing import Any
 
 from fastapi import APIRouter, Request
 from sse_starlette.sse import EventSourceResponse
@@ -13,7 +12,7 @@ from ..database import (
     create_conversation,
     save_individual_response,
     save_message,
-    update_conversation_title,
+    update_message_content,
 )
 from ..orchestrator import Orchestrator
 
@@ -67,6 +66,11 @@ async def chat(request: Request):
     user_msg_id = str(uuid.uuid4())
     await save_message(user_msg_id, conversation_id, "user", question)
 
+    # Save a placeholder assistant message now so individual responses attach
+    # to the assistant turn and load correctly from history.
+    assistant_msg_id = str(uuid.uuid4())
+    await save_message(assistant_msg_id, conversation_id, "assistant", "")
+
     async def event_stream():
         # --- Phase 1: Cost estimate ---
         try:
@@ -115,12 +119,11 @@ async def chat(request: Request):
             }
             actual_cost += resp.cost_usd
 
-            # Persist individual response
-            assistant_msg_id = str(uuid.uuid4())
+            # Persist individual response on the assistant message so history loads correctly.
             try:
                 await save_individual_response(
                     resp_id=resp_id,
-                    message_id=user_msg_id,
+                    message_id=assistant_msg_id,
                     provider=resp.provider,
                     model=resp.model,
                     content=resp.content,
@@ -134,16 +137,20 @@ async def chat(request: Request):
                 pass  # Don't fail the stream over a DB error
 
         # --- Phase 3: Synthesize ---
+        resolved_orchestrator = (
+            orchestrator_model
+            or orch.available_providers.get(
+                "gemini-2.5-pro", next(iter(orch.available_providers.values()), None)
+            ).name
+            if orch.available_providers
+            else "unknown"
+        )
+
         yield {
             "event": "status",
             "data": json.dumps({
                 "phase": "synthesizing",
-                "orchestrator": orchestrator_model
-                or orch.available_providers.get(
-                    "gemini-2.5-pro", next(iter(orch.available_providers.values()), None)
-                ).name
-                if orch.available_providers
-                else "unknown",
+                "orchestrator": resolved_orchestrator,
             }),
         }
 
@@ -163,12 +170,9 @@ async def chat(request: Request):
                 "data": json.dumps({"error": str(e)}),
             }
 
-        # Save synthesized response as assistant message
+        # Save synthesized response into the placeholder assistant message.
         if synthesis_content:
-            assistant_msg_id = str(uuid.uuid4())
-            await save_message(
-                assistant_msg_id, conversation_id, "assistant", synthesis_content
-            )
+            await update_message_content(assistant_msg_id, synthesis_content)
 
         # --- Phase 4: Done ---
         yield {

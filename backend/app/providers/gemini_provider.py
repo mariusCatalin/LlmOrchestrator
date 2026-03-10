@@ -2,11 +2,13 @@
 Google Gemini provider — works with direct API key or Gemini CLI auth.
 """
 
+import asyncio
 import time
 from typing import AsyncIterator
 
 from google import genai
 from google.genai import types
+from google.oauth2.credentials import Credentials
 
 from ..auth.base import AuthProvider
 from ..cost import count_tokens_approx, get_model_pricing
@@ -26,6 +28,14 @@ class GeminiProvider(LLMProvider):
         super().__init__(name, model, auth_provider, enabled)
         self._client: genai.Client | None = None
 
+    async def _get_auth_mode(self) -> tuple[str, dict]:
+        creds = await self.auth_provider.get_credentials()
+        if creds.get("api_key"):
+            return "sdk", creds
+        if creds.get("token"):
+            return "cli", creds
+        return "sdk", creds
+
     async def _get_client(self) -> genai.Client:
         if self._client is None:
             creds = await self.auth_provider.get_credentials()
@@ -33,34 +43,73 @@ class GeminiProvider(LLMProvider):
             if api_key:
                 self._client = genai.Client(api_key=api_key)
             else:
-                # OAuth token — use it via credentials
-                self._client = genai.Client()
+                token = creds.get("token")
+                if token:
+                    credentials = Credentials(
+                        token=token,
+                        refresh_token=creds.get("refresh_token"),
+                        client_id=creds.get("client_id"),
+                        client_secret=creds.get("client_secret"),
+                        token_uri=creds.get("token_uri", "https://oauth2.googleapis.com/token"),
+                    )
+                    self._client = genai.Client(credentials=credentials)
+                else:
+                    self._client = genai.Client()
         return self._client
 
+    def _compose_prompt(self, prompt: str, system_prompt: str | None = None) -> str:
+        if not system_prompt:
+            return prompt
+        return f"System instruction:\n{system_prompt}\n\nUser request:\n{prompt}"
+
+    async def _run_cli(self, prompt: str, system_prompt: str | None = None) -> str:
+        full_prompt = self._compose_prompt(prompt, system_prompt)
+        proc = await asyncio.create_subprocess_exec(
+            "gemini",
+            "-p",
+            full_prompt,
+            "--output-format",
+            "text",
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        stdout, stderr = await proc.communicate()
+        if proc.returncode != 0:
+            err = stderr.decode("utf-8", errors="replace").strip() or "Gemini CLI failed"
+            raise RuntimeError(err)
+        return stdout.decode("utf-8", errors="replace").strip()
+
     async def send(self, prompt: str, system_prompt: str | None = None) -> LLMResponse:
-        client = await self._get_client()
-
-        config = None
-        if system_prompt:
-            config = types.GenerateContentConfig(
-                system_instruction=system_prompt,
-            )
-
+        auth_mode, _ = await self._get_auth_mode()
         start = time.monotonic()
-        try:
-            response = await client.aio.models.generate_content(
-                model=self.model,
-                contents=prompt,
-                config=config,
-            )
-            latency = (time.monotonic() - start) * 1000
 
-            content = response.text or ""
-            input_tokens = 0
-            output_tokens = 0
-            if response.usage_metadata:
-                input_tokens = response.usage_metadata.prompt_token_count or 0
-                output_tokens = response.usage_metadata.candidates_token_count or 0
+        try:
+            if auth_mode == "cli":
+                content = await self._run_cli(prompt, system_prompt)
+                latency = (time.monotonic() - start) * 1000
+                input_tokens = count_tokens_approx(prompt)
+                output_tokens = count_tokens_approx(content)
+            else:
+                client = await self._get_client()
+                config = None
+                if system_prompt:
+                    config = types.GenerateContentConfig(
+                        system_instruction=system_prompt,
+                    )
+
+                response = await client.aio.models.generate_content(
+                    model=self.model,
+                    contents=prompt,
+                    config=config,
+                )
+                latency = (time.monotonic() - start) * 1000
+
+                content = response.text or ""
+                input_tokens = 0
+                output_tokens = 0
+                if response.usage_metadata:
+                    input_tokens = response.usage_metadata.prompt_token_count or 0
+                    output_tokens = response.usage_metadata.candidates_token_count or 0
 
             pricing = get_model_pricing(self.name)
             cost = 0.0
@@ -95,6 +144,14 @@ class GeminiProvider(LLMProvider):
     async def stream(
         self, prompt: str, system_prompt: str | None = None
     ) -> AsyncIterator[str]:
+        auth_mode, _ = await self._get_auth_mode()
+
+        if auth_mode == "cli":
+            content = await self._run_cli(prompt, system_prompt)
+            if content:
+                yield content
+            return
+
         client = await self._get_client()
 
         config = None

@@ -29,6 +29,7 @@ from .providers.openai_provider import OpenAIProvider
 from .providers.anthropic_provider import AnthropicProvider
 from .providers.gemini_provider import GeminiProvider
 from .providers.mistral_provider import MistralProvider
+from .providers.alibaba_provider import AlibabaProvider
 
 logger = logging.getLogger("orchestrator")
 
@@ -38,6 +39,7 @@ PROVIDER_CLASSES = {
     "anthropic": AnthropicProvider,
     "gemini": GeminiProvider,
     "mistral": MistralProvider,
+    "alibaba": AlibabaProvider,
 }
 
 

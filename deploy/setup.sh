@@ -2,13 +2,25 @@
 # LLM Orchestrator — Pi Setup Script
 # Run this on your Raspberry Pi 4B
 
-set -e
+set -euo pipefail
 
-APP_DIR="/home/pi/LlmOrchestrator"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+APP_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
+RUN_USER="${SUDO_USER:-$USER}"
 VENV_DIR="$APP_DIR/.venv"
+SERVICE_NAME="llm-orchestrator"
+SERVICE_TEMPLATE="$APP_DIR/deploy/llm-orchestrator.service"
+SERVICE_RENDERED="/tmp/${SERVICE_NAME}.service"
+
+if [ "$EUID" -eq 0 ]; then
+    echo "Run this script as the target user, not as root. It will sudo when needed."
+    exit 1
+fi
 
 echo "🧠 LLM Orchestrator — Setup"
 echo "=============================="
+echo "App dir:  $APP_DIR"
+echo "Run user: $RUN_USER"
 
 # 1. System packages
 echo "[1/5] Installing system dependencies..."
@@ -36,10 +48,14 @@ fi
 
 # 5. Install systemd service
 echo "[5/5] Installing systemd service..."
-sudo cp "$APP_DIR/deploy/llm-orchestrator.service" /etc/systemd/system/
+sed \
+    -e "s#__APP_DIR__#$APP_DIR#g" \
+    -e "s#__RUN_USER__#$RUN_USER#g" \
+    "$SERVICE_TEMPLATE" > "$SERVICE_RENDERED"
+sudo cp "$SERVICE_RENDERED" "/etc/systemd/system/${SERVICE_NAME}.service"
 sudo systemctl daemon-reload
-sudo systemctl enable llm-orchestrator
-sudo systemctl start llm-orchestrator
+sudo systemctl enable "$SERVICE_NAME"
+sudo systemctl restart "$SERVICE_NAME"
 
 echo ""
 echo "✅ Setup complete!"
@@ -47,12 +63,12 @@ echo ""
 echo "The server is running at: http://$(hostname -I | awk '{print $1}'):8080"
 echo ""
 echo "Useful commands:"
-echo "  sudo systemctl status llm-orchestrator   # Check status"
-echo "  sudo systemctl restart llm-orchestrator   # Restart"
-echo "  sudo journalctl -u llm-orchestrator -f    # View logs"
+echo "  sudo systemctl status $SERVICE_NAME   # Check status"
+echo "  sudo systemctl restart $SERVICE_NAME  # Restart"
+echo "  sudo journalctl -u $SERVICE_NAME -f   # View logs"
 echo ""
 echo "Next steps:"
 echo "  1. Edit $APP_DIR/backend/.env with your API keys"
 echo "  2. Run 'codex login' and 'gemini auth login' for CLI auth"
 echo "  3. Edit $APP_DIR/backend/config.yaml to configure providers"
-echo "  4. Restart: sudo systemctl restart llm-orchestrator"
+echo "  4. Restart: sudo systemctl restart $SERVICE_NAME"
